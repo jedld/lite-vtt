@@ -1,0 +1,23 @@
+[
+  {
+    "id": "droplet",
+    "name": "Water Droplet Token",
+    "src": "/assets/droplet.png",
+    "backSrc": "/assets/droplet-back.png",
+    "tags": ["water", "elemental", "token"],
+    "width": 800,
+    "height": 600,
+    "anchorX": 0.5,
+    "anchorY": 0.5
+  },
+  {
+    "id": "rune",
+    "name": "Arcane Rune Marker",
+    "src": "/assets/rune.png",
+    "tags": ["arcane", "marker", "glyph"],
+    "width": 512,
+    "height": 512,
+    "anchorX": 0.5,
+    "anchorY": 0.5
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "objects": [],
+  "layers": [
+    { "id": "background", "name": "Background", "order": 0, "visible": true },
+    { "id": "tokens", "name": "Tokens", "order": 1, "visible": true },
+    { "id": "effects", "name": "Effects", "order": 2, "visible": true }
+  ],
+  "selectedId": null,
+  "zoom": 1
+}
