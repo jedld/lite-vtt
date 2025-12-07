@@ -8,12 +8,156 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
-
 import cv2
 import numpy as np
 from PIL import Image
 
 MaskResult = Tuple[np.ndarray, Tuple[int, int, int, int]]
+PadInfo = Tuple[int, int, int, int]
+CropInfo = Tuple[int, int, int, int]  # top, right, bottom, left
+
+
+def _parse_crop_pixels(raw: Optional[str]) -> CropInfo:
+    if raw is None:
+        return (0, 0, 0, 0)
+    parts = [chunk.strip() for chunk in raw.split(",") if chunk.strip()]
+    if not parts:
+        return (0, 0, 0, 0)
+
+    try:
+        values = [int(part) for part in parts]
+    except ValueError as exc:  # pragma: no cover - CLI validation
+        raise ValueError("--crop-pixels accepts integers only.") from exc
+
+    if any(value < 0 for value in values):
+        raise ValueError("--crop-pixels values must be zero or positive.")
+
+    if len(values) == 1:
+        value = values[0]
+        return (value, value, value, value)
+
+    if len(values) == 4:
+        top, right, bottom, left = values
+        return (top, right, bottom, left)
+
+    raise ValueError(
+        "--crop-pixels expects either one value or four comma-separated values (top,right,bottom,left)."
+    )
+
+
+def _pad_image(image: np.ndarray, pad: int) -> Tuple[np.ndarray, PadInfo]:
+    if pad <= 0:
+        return image, (0, 0, 0, 0)
+    padded = cv2.copyMakeBorder(
+        image,
+        pad,
+        pad,
+        pad,
+        pad,
+        borderType=cv2.BORDER_REFLECT101,
+    )
+    return padded, (pad, pad, pad, pad)
+
+
+def _crop_image(image: np.ndarray, crop: CropInfo) -> np.ndarray:
+    top, right, bottom, left = crop
+    if top == right == bottom == left == 0:
+        return image
+
+    height, width = image.shape[:2]
+    y0 = top
+    y1 = height - bottom
+    x0 = left
+    x1 = width - right
+
+    if y0 >= y1 or x0 >= x1:
+        raise ValueError("Crop values remove the entire image; reduce --crop-pixels.")
+
+    return image[y0:y1, x0:x1]
+
+
+def _unpad_mask(mask: np.ndarray, pad: PadInfo) -> np.ndarray:
+    top, bottom, left, right = pad
+    if top == bottom == left == right == 0:
+        return mask
+    height, width = mask.shape[:2]
+    y0 = top
+    y1 = max(y0, height - bottom)
+    x0 = left
+    x1 = max(x0, width - right)
+    return mask[y0:y1, x0:x1]
+
+
+def _unpad_bbox(
+    bbox: Tuple[int, int, int, int],
+    pad: PadInfo,
+    original_width: int,
+    original_height: int,
+) -> Tuple[int, int, int, int]:
+    top, _, left, _ = pad
+    if top == left == 0:
+        return bbox
+    x, y, w, h = bbox
+    x0 = max(x - left, 0)
+    y0 = max(y - top, 0)
+    x1 = min(x + w - left, original_width)
+    y1 = min(y + h - top, original_height)
+    width = max(x1 - x0, 0)
+    height = max(y1 - y0, 0)
+    return x0, y0, width, height
+
+
+def _auto_rotate_long_edge(
+    bgr: np.ndarray,
+    mask: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int, int], float]:
+    points = cv2.findNonZero(mask)
+    if points is None or len(points) < 5:
+        bbox = cv2.boundingRect(points) if points is not None else (0, 0, bgr.shape[1], bgr.shape[0])
+        return bgr, mask, bbox, 0.0
+
+    rect = cv2.minAreaRect(points)
+    (width, height) = rect[1]
+    angle = rect[2]
+    if width < height:
+        angle += 90.0
+    rotation = -angle
+    if abs(rotation) < 1e-3:
+        bbox = cv2.boundingRect(points)
+        return bgr, mask, bbox, 0.0
+
+    height, width = bgr.shape[:2]
+    center = (width / 2.0, height / 2.0)
+    matrix = cv2.getRotationMatrix2D(center, rotation, 1.0)
+    cos = abs(matrix[0, 0])
+    sin = abs(matrix[0, 1])
+    new_width = int(np.ceil((height * sin) + (width * cos)))
+    new_height = int(np.ceil((height * cos) + (width * sin)))
+    matrix[0, 2] += (new_width / 2.0) - center[0]
+    matrix[1, 2] += (new_height / 2.0) - center[1]
+
+    rotated_bgr = cv2.warpAffine(
+        bgr,
+        matrix,
+        (new_width, new_height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    rotated_mask = cv2.warpAffine(
+        mask,
+        matrix,
+        (new_width, new_height),
+        flags=cv2.INTER_NEAREST,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    )
+    rotated_points = cv2.findNonZero(rotated_mask)
+    bbox = (
+        cv2.boundingRect(rotated_points)
+        if rotated_points is not None
+        else (0, 0, rotated_mask.shape[1], rotated_mask.shape[0])
+    )
+    return rotated_bgr, rotated_mask, bbox, rotation
 
 
 def _load_image(path: Path) -> np.ndarray:
@@ -78,6 +222,7 @@ def _detect_mask(
     canny: Sequence[int],
     dilate_iter: int,
     min_area_ratio: float,
+    object_brightness: str,
 ) -> MaskResult:
     if blur_kernel % 2 == 0:
         blur_kernel += 1
@@ -99,9 +244,19 @@ def _detect_mask(
     if not contours:
         raise RuntimeError("Detected contours are too small; lower --min-area-ratio.")
 
-    contour = max(contours, key=cv2.contourArea)
-    mask = np.zeros(gray.shape, dtype=np.uint8)
-    cv2.drawContours(mask, [contour], contourIdx=-1, color=255, thickness=cv2.FILLED)
+    candidates = []
+    for contour in contours:
+        candidate_mask = np.zeros(gray.shape, dtype=np.uint8)
+        cv2.drawContours(candidate_mask, [contour], contourIdx=-1, color=255, thickness=cv2.FILLED)
+        mean_intensity = cv2.mean(gray, mask=candidate_mask)[0]
+        candidates.append((contour, candidate_mask, mean_intensity))
+
+    if object_brightness == "lighter":
+        chosen = max(candidates, key=lambda item: item[2])
+    else:
+        chosen = min(candidates, key=lambda item: item[2])
+
+    contour, mask, _ = chosen
     bbox = cv2.boundingRect(contour)  # x, y, w, h
     return mask, bbox
 
@@ -113,7 +268,9 @@ def _save_outputs(
     scan_path: Path,
     mask_path: Path,
     crop_path: Path,
+    processed_path: Path,
     metadata_path: Path,
+    metadata_extras: Optional[dict] = None,
 ) -> None:
     scan_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -127,13 +284,19 @@ def _save_outputs(
     crop = bgr[y : y + h, x : x + w]
     cv2.imwrite(str(crop_path), crop)
 
+    processed_rgba = rgba[y : y + h, x : x + w].copy()
+    cv2.imwrite(str(processed_path), processed_rgba)
+
     metadata = {
         "scan": scan_path.name,
         "mask": mask_path.name,
         "crop": crop_path.name,
+        "processed": processed_path.name,
         "bbox": {"x": x, "y": y, "width": w, "height": h},
         "created_at": datetime.utcnow().isoformat() + "Z",
     }
+    if metadata_extras:
+        metadata.update(metadata_extras)
     metadata_path.write_text(json.dumps(metadata, indent=2))
 
 
@@ -188,10 +351,41 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Minimum contour area relative to the entire scan (0-1).",
     )
     parser.add_argument(
+        "--object-brightness",
+        choices=["darker", "lighter"],
+        default="darker",
+        help="Hint whether the object should be treated as darker or lighter than the background when multiple contours are detected.",
+    )
+    parser.add_argument(
+        "--auto-rotate-long-edge",
+        action="store_true",
+        help="Rotate the scan so the detected object's long edge runs horizontally before cropping.",
+    )
+    parser.add_argument(
         "--basename",
         help="Manual base filename (default: timestamp). Extensions are added automatically.",
     )
+    parser.add_argument(
+        "--crop-pixels",
+        help=(
+            "Crop pixels from each edge before processing. "
+            "Provide a single integer for all edges or four comma-separated integers "
+            "in the order top,right,bottom,left."
+        ),
+    )
+    parser.add_argument(
+        "--pad-pixels",
+        type=int,
+        default=0,
+        help="Add a reflective border around the scan before edge detection to keep contours away from the paper edges.",
+    )
     args = parser.parse_args(argv)
+    if args.pad_pixels < 0:
+        parser.error("--pad-pixels must be zero or a positive integer.")
+    try:
+        args.crop_pixels = _parse_crop_pixels(args.crop_pixels)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.input and not args.device:
         parser.error("Either --input or --device must be provided.")
     return args
@@ -204,6 +398,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     scan_path = args.output_dir / f"{timestamp}.png"
     mask_path = args.output_dir / f"{timestamp}-mask.png"
     crop_path = args.output_dir / f"{timestamp}-crop.png"
+    processed_path = args.output_dir / f"{timestamp}-processed.png"
     metadata_path = args.output_dir / f"{timestamp}.json"
 
     if args.input:
@@ -213,18 +408,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         bgr = _scan_image(args.device, args.resolution, args.mode)
 
+    try:
+        bgr = _crop_image(bgr, args.crop_pixels)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+
+    working_bgr, pad_info = _pad_image(bgr, args.pad_pixels)
+
     mask, bbox = _detect_mask(
-        bgr,
+        working_bgr,
         blur_kernel=args.blur_kernel,
         canny=args.canny,
         dilate_iter=args.dilate_iter,
         min_area_ratio=args.min_area_ratio,
+        object_brightness=args.object_brightness,
     )
 
-    _save_outputs(bgr, mask, bbox, scan_path, mask_path, crop_path, metadata_path)
+    mask = _unpad_mask(mask, pad_info)
+    bbox = _unpad_bbox(bbox, pad_info, bgr.shape[1], bgr.shape[0])
+
+    rotation_applied = 0.0
+    if args.auto_rotate_long_edge:
+        bgr, mask, bbox, rotation_applied = _auto_rotate_long_edge(bgr, mask)
+
+    preprocess: dict[str, object] = {}
+    if any(args.crop_pixels):
+        top, right, bottom, left = args.crop_pixels
+        preprocess["crop_pixels"] = {
+            "top": top,
+            "right": right,
+            "bottom": bottom,
+            "left": left,
+        }
+    if args.pad_pixels:
+        preprocess["pad_pixels"] = args.pad_pixels
+    if args.auto_rotate_long_edge:
+        preprocess["auto_rotate_long_edge"] = {"degrees": rotation_applied}
+
+    metadata_extras = {"preprocess": preprocess} if preprocess else None
+
+    _save_outputs(
+        bgr,
+        mask,
+        bbox,
+        scan_path,
+        mask_path,
+        crop_path,
+        processed_path,
+        metadata_path,
+        metadata_extras=metadata_extras,
+    )
     print(f"Scan saved to {scan_path}")
     print(f"Mask saved to {mask_path}")
     print(f"Cropped object saved to {crop_path}")
+    print(f"Processed (alpha-cropped) image saved to {processed_path}")
     print(f"Bounding box: {bbox}")
     return 0
 

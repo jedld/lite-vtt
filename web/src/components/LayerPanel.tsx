@@ -1,3 +1,4 @@
+import { ArrowDown, ArrowUp, Eye, EyeOff } from "lucide-react";
 import type { Layer } from "../types";
 
 type Props = {
@@ -10,35 +11,39 @@ const LayerPanel = ({ layers, onToggle, onMove }: Props) => {
   return (
     <div className="layer-list">
       {layers.map((layer: Layer, index: number) => (
-        <div className="layer-row" key={layer.id}>
-          <div>
+        <div className="layer-row compact" key={layer.id}>
+          <div className="layer-info">
             <strong>{layer.name}</strong>
-            <p style={{ margin: 0, fontSize: "0.75rem", color: "#94a3b8" }}>
-              Order {layer.order}
-            </p>
+            <span className="meta-badge">Ord {layer.order}</span>
           </div>
-          <div className="controls-inline">
+          
+          <div className="layer-actions">
             <button
-              className="secondary"
+              className={`icon-only ${layer.visible ? "secondary" : ""}`}
               onClick={() => onToggle(layer.id)}
-              title="Toggle visibility"
+              title={layer.visible ? "Hide Layer" : "Show Layer"}
             >
-              {layer.visible ? "Hide" : "Show"}
+              {layer.visible ? <Eye size={14} /> : <EyeOff size={14} />}
             </button>
-            <button
-              className="secondary"
-              onClick={() => onMove(layer.id, -1)}
-              disabled={index === 0}
-            >
-              ↑
-            </button>
-            <button
-              className="secondary"
-              onClick={() => onMove(layer.id, 1)}
-              disabled={index === layers.length - 1}
-            >
-              ↓
-            </button>
+            
+            <div className="action-group">
+              <button
+                className="icon-only secondary"
+                onClick={() => onMove(layer.id, -1)}
+                disabled={index === 0}
+                title="Move Up"
+              >
+                <ArrowUp size={14} />
+              </button>
+              <button
+                className="icon-only secondary"
+                onClick={() => onMove(layer.id, 1)}
+                disabled={index === layers.length - 1}
+                title="Move Down"
+              >
+                <ArrowDown size={14} />
+              </button>
+            </div>
           </div>
         </div>
       ))}

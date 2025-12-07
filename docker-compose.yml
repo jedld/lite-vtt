@@ -1,0 +1,21 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lite-vtt-app:latest
+    container_name: lite-vtt-app
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: 4000
+      NODE_ENV: production
+    volumes:
+      - board_state_data:/app/server/data
+      - artifacts_data:/app/artifacts
+    restart: unless-stopped
+
+volumes:
+  board_state_data:
+  artifacts_data:
+

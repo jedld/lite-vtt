@@ -1,16 +1,42 @@
-# HP Scanner Mask Pipeline & Lite VTT
+# Lite VTT
 
-Python utility that drives an HP (SANE-compatible) flatbed scanner, extracts the silhouette of a 2D object from the scan, and generates both a transparent mask and an auto-cropped cutout. A companion React-based virtual tabletop (VTT) lets you drag those transparent tokens onto a layered canvas.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-## Features
-- Connects to any SANE/pyinsane2-compatible HP scanner and performs a single high-resolution scan.
-- Optional `--input` flag lets you reuse an existing image file for mask experimentation.
-- Edge-based segmentation with tunable blur, Canny thresholds, dilation passes, and minimum area ratio.
-- Generates four artifacts per run under `artifacts/` (configurable):
-  - Raw scan (`*.png`).
-  - Transparent mask with alpha channel (`*-mask.png`).
-  - Cropped object (`*-crop.png`).
-  - Metadata with bounding box coordinates (`*.json`).
+**The Open Source Virtual Tabletop for Modern Board Gamers**
+
+Lite VTT is a powerful, React-based virtual tabletop designed to bring your physical board games into the digital realm. Whether you're a game designer prototyping your next hit or a group of friends wanting to play your favorite board game remotely, Lite VTT offers a seamless, high-fidelity experience.
+
+[**📖 Read the User Guide**](USER_GUIDE.md)
+
+
+![Main Board](main_board.png)
+
+## Why Lite VTT?
+
+*   **High-Fidelity Scanning**: Connects directly to SANE-compatible scanners to digitize your physical assets with incredible detail.
+*   **Smart Auto-Masking**: Automatically detects and extracts game pieces from scans, removing backgrounds and creating transparent assets in seconds.
+*   **Real-Time Sync**: Play with friends anywhere in the world. Token movements, card flips, and dice rolls are synchronized instantly across all connected browsers.
+*   **No Cloud Lock-in**: Self-host your game server. You own your data and your assets.
+
+## Visual Tour
+
+### Asset Library
+Manage your collection of tokens, cards, and tiles. Drag and drop directly onto the board.
+
+![Asset Library](asset_library.png)
+
+### Powerful Asset Editor
+Process your images right in the browser. Auto-mask, rotate, and generate tiers for your assets without needing external tools.
+
+![Asset Editor](asset_editor.png)
+
+## Key Features
+- **Scanner Integration**: Single-pass high-resolution scanning.
+- **Advanced Image Processing**:
+    - Edge-based segmentation with tunable parameters.
+    - Auto-rotation for alignment.
+    - WebP conversion for optimized performance.
+- **Artifact Generation**: Automatically creates raw scans, transparent masks, and cropped objects.
 
 ## Setup
 ```bash
@@ -24,6 +50,17 @@ pip install -r requirements.txt
 ### Scanner prerequisites
 - Linux host with SANE configured for your HP device.
 - User must have permission to access `/dev/bus/usb/*` (often via the `scanner` group).
+
+## Contributing
+
+We welcome contributions! Please see our [Contributing Guide](CONTRIBUTING.md) for details.
+
+For a deep dive into the architecture and codebase, check out the [Developer Guide](DEVELOPER_GUIDE.md).
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
 - Test connectivity with `scanimage -L` before running the script.
 
 ## Usage
@@ -38,11 +75,14 @@ source .venv/bin/activate
 python scan_and_mask.py --input examples/sample_object.png --output-dir artifacts
 ```
 Key options:
-- `--device`: substring to match a specific scanner when multiple devices are attached.
-- `--resolution`: DPI value; higher numbers capture more detail at the cost of scan time.
 - `--blur-kernel`: odd integer for Gaussian blur before edge detection (default 5).
 - `--canny LOW HIGH`: tweak thresholds to follow faint or high-contrast edges.
+- `--dilate-iter`: number of dilation passes to connect gaps before contour extraction.
 - `--min-area-ratio`: ignore tiny contours; default keeps shapes larger than 1% of the page.
+- `--pad-pixels`: reflectively pads the scan before edge detection so contours don’t clamp to the page edges—useful when the object touches the frame.
+- `--crop-pixels`: trims away an even margin or specific edges before processing; pass one integer for all sides or `top,right,bottom,left` to shave different edges.
+- `--object-brightness`: hint whether the subject is darker or lighter than the background (default `darker`). Switch to `lighter` for white minis so the correct contour is selected even when the piece touches the scanner edge.
+- `--auto-rotate-long-edge`: rotates the scan so the detected object’s longest side is horizontal before cropping, which simplifies aligning tiles/tokens.
 
 ## Workflow tips
 1. Start with the defaults using `--input` and the provided `examples/sample_object.png` to familiarize yourself with outputs.
@@ -55,21 +95,64 @@ The `web/` directory contains a Vite + React app that consumes the PNG masks gen
 
 ### Quickstart (shared board)
 ```bash
-# Frontend
+# Single command (recommended)
+./scripts/run-stack.sh
+
+# Or manually start each service:
+
+# Terminal 1: Python Image Processor (port 5000)
+cd /home/jedld/workspace/lite-vtt
+source .venv/bin/activate
+python image_processor_api.py
+
+# Terminal 2: Frontend (port 5001)
 cd /home/jedld/workspace/lite-vtt/web
 npm install
 npm run dev
 
-# Backend (new terminal)
+# Terminal 3: Backend (port 4000)
 cd /home/jedld/workspace/lite-vtt/server
 npm install
 npm start
 ```
-Open `http://localhost:5173` for the editor. The Vite dev server proxies `/api/*` calls to `http://localhost:4000`, where the Node backend stores the canonical board JSON in `server/data/board-state.json`. Use the asset library on the left to spawn tokens, drag them on the grid, and drag the orange handle to rotate. Layers and render order are controlled via the right-hand panels. See `web/README.md` for full usage notes.
+Open `http://localhost:5001` for the editor. The Vite dev server proxies `/api/*` calls to `http://localhost:4000`, where the Node backend stores the canonical board JSON in `server/data/board-state.json`. Use the asset library on the left to spawn tokens, drag them on the grid, and drag the orange handle to rotate. Layers and render order are controlled via the right-hand panels. See `web/README.md` for full usage notes.
 
-- Zoom the entire board using the slider/buttons over the canvas or by scrolling the mouse wheel while hovering the play surface (50%–250% range).
+### Image Processing API
+The Python image processor (`image_processor_api.py`) runs on port 5002 internally and provides auto-masking, rotation, WebP conversion, and tier generation via the Asset Editor modal in the web UI. The Node.js server proxies requests from `/api/process/*` to this service, so **only port 4000 needs to be exposed** for production or ngrok tunneling.
+
+**Features available in Asset Editor → Image Processing tab:**
+- Upload or paste URL for source images
+- Manual rotation with live preview (-180° to +180°)
+- Auto-masking with configurable parameters (blur, Canny thresholds, dilation)
+- Object brightness detection (darker/lighter)
+- Auto-rotate to align long edge horizontally
+- Convert to WebP format
+- Generate asset tiers (medium: 1024px, low: 300px)
+- Use processed image as front or back of asset
+
+#### Single script option
+From the repo root you can also run:
+```bash
+./scripts/run-stack.sh
+```
+The script ensures dependencies are installed (Node.js and Python) and launches all three services:
+- **Image Processor API** (Python/Flask) on port 5002 (internal, proxied via Node.js)
+- **Vite dev server** on port 5001
+- **Node.js backend** on port 4000 (main entry point)
+
+For **ngrok** or other tunneling solutions, only tunnel port 4000 - all API endpoints including image processing are accessible through the Node.js proxy.
+
+Stop everything with `Ctrl+C`.
+
+- Zoom the entire board using the slider/buttons over the canvas or by scrolling the mouse wheel while hovering the play surface (30%–250% range).
+- Quickly clean up mistakes with the new Undo button (or `Ctrl+Z` / `Cmd+Z`) and remove the selected object via the `Delete` / `Backspace` key.
 - Provide optional two-sided tokens by adding `backSrc` to a manifest entry and flipping them inside the inspector.
-- Board state syncs through the companion Node server so every browser session sees the same objects, layers, and zoom level.
+- Token placements sync through the companion Node server with real-time websocket fan-out so every browser session sees changes instantly, while zoom and UI preferences remain per-browser.
+- Turn any asset into a card via the Asset Library, drag a card onto another card to spawn a deck, then use the Objects panel to draw, shuffle, or place the currently selected card on top/bottom of that deck. Decks always preview the top card, and cards keep the same flip controls as tokens when the asset supplies `backSrc`.
+- Deck objects can also be created via manifest.json by providing an `emptyDeckSrc` property on an asset entry.
+- When dragging any object over a deck, the deck highlights to indicate it can accept the object. Dropped items (including flipped cards) are added to the top of the deck stack.
+- Decks support all standard object manipulations: move, rotate, lock, and label.
+- Deck objects can be customized with an offset (via the Inspector) to shift where cards appear relative to the deck's background image.
 
 ### Build & preview
 ```bash
@@ -81,6 +164,36 @@ npm install  # once per clone
 npm start    # serves API + static dist
 ```
 When `web/dist/` exists, the Express server automatically serves those static files at the root while continuing to expose `/api/board-state` for persistence.
+
+## Docker deployment
+
+The repository ships with a multi-stage `Dockerfile` plus a `docker-compose.yml` that handle building the React frontend and serving it through the Express/socket.io backend.
+
+```bash
+# Build and start in the background
+docker compose up --build -d
+
+# Follow logs
+docker compose logs -f app
+
+# Stop everything
+docker compose down
+```
+
+Service summary:
+
+| Service | Port | Description |
+| --- | --- | --- |
+| `app` | `4000` | Runs the Node backend, REST API, websocket broadcaster, image processing proxy, and serves the prebuilt frontend. The Python image processor runs internally on port 5002 but is accessed via `/api/process/*` through the main port. |
+
+For **ngrok tunneling**, only expose port 4000 - all functionality is accessible through this single port.
+
+Named volumes keep important runtime data outside the container:
+
+- `board_state_data` → `/app/server/data` stores `board-state.json`, so table layouts persist across restarts.
+- `artifacts_data` → `/app/artifacts` lets you keep scanned assets or other uploads that you may want to copy into the container or mount elsewhere.
+
+Rebuild the image (`docker compose up --build`) whenever you change frontend or backend source.
 
 ## Repository layout
 ```
